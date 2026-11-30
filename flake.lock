@@ -1468,11 +1468,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1796065945,
+        "lastModified": 1796067072,
         "narHash": "sha256-BJ9/b7nPsGDHe8jggzaIKWGAR+ngMyEvwL1wzqxMZmI=",
         "owner": "logos-co",
         "repo": "logos-monero-wallet-core-module",
-        "rev": "b9e15b46071389f70511b93bb7432466c5bfd03a",
+        "rev": "7afc51accbd633477ff477fbf6bbd0299e6515c8",
         "type": "github"
       },
       "original": {
