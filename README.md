@@ -18,6 +18,14 @@ so a second build could spend the same outputs — and a preview older than 120 
 The review step governs **broadcast**, not signing: the engine signed when it built the
 preview. Nothing here may describe it as offline signing.
 
+**Forgetting a wallet.** `forget_wallet(name)` is a custodian call that removes a wallet for good:
+the engine deletes its files (`deleteWallet`), then its registry entry goes. The list is rebuilt
+from the files on disk, so dropping the entry alone would bring the wallet back. It is refused
+while that wallet is open, opening or closing, and answers `{ ok, jobId }` with job kind `forget`,
+already settled: `job_status` says `done` (`result: { name, removed }`) or `failed` with the
+engine's reason. The money stays on the chain; only the recovery phrase (or the keys) reaches it
+again, so the surface warns first.
+
 **Who prepared a send.** Any named module may call `prepare_send`; only an approver may
 `confirm_send`. Each send records its `requester`, the module that called `prepare_send` as the
 gate authenticated it, and `send_status` and `list_sends` report it, so an approver can say who
