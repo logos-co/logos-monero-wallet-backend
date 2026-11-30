@@ -126,9 +126,16 @@ pub fn session_admits(method: &str, roles: &Roles, caller: &Caller) -> bool {
         && (holds_any_role(&roles.custodians, caller) || holds_any_role(&roles.approvers, caller))
 }
 
-/// Requesting a send (build for review) or withdrawing one: any NAMED module. Never the host anchor.
+/// Requesting a send (build for review): any NAMED module. Never the host anchor.
 pub fn requester_admits(caller: &Caller) -> bool {
     caller.named().is_some()
+}
+
+/// Withdrawing a send: the module that requested it, or an approver (who may decline anything it
+/// was asked to broadcast). Never another requester: request ids are sequential, so letting any
+/// named module cancel would let one app withdraw another's payment by guessing `s1`, `s2`, ...
+pub fn canceller_admits(requester: &str, approvers: &[String], caller: &Caller) -> bool {
+    (!requester.is_empty() && caller.named() == Some(requester)) || holds_any_role(approvers, caller)
 }
 
 #[cfg(test)]
@@ -162,8 +169,22 @@ mod tests {
         assert!(!session_admits("close_wallet", &r, &Caller::HostAnchor));
         assert!(!requester_admits(&Caller::HostAnchor));
         assert!(!requester_admits(&Caller::Unknown));
+        assert!(!canceller_admits("muster", &r.approvers, &Caller::HostAnchor));
         r.configure(r#"{"custodians":["core","capability_module",""]}"#).unwrap();
         assert!(!custodian_admits("open_wallet", &r.custodians, &Caller::HostAnchor), "naming the anchor's aliases grants nothing: it carries no name");
+    }
+
+    #[test]
+    fn only_the_requester_or_an_approver_may_cancel_a_send() {
+        let mut r = Roles::default();
+        assert!(canceller_admits("muster", &r.approvers, &m("muster")), "the requester withdraws its own");
+        assert!(canceller_admits("muster", &r.approvers, &m("monero_wallet_ui")), "the approver declines what it was asked to broadcast");
+        assert!(!canceller_admits("muster", &r.approvers, &m("some_other_module")), "another requester may not withdraw it");
+        assert!(!canceller_admits("muster", &r.approvers, &Caller::Derived { parent: "muster".into(), leaf: "x".into() }),
+                "a derived caller is not the module it derives from");
+        assert!(!canceller_admits("", &r.approvers, &m("some_other_module")), "an unrecorded requester matches nobody");
+        r.configure(r#"{"approvers":[]}"#).unwrap();
+        assert!(!canceller_admits("muster", &r.approvers, &m("monero_wallet_ui")), "an approver only while it holds the role");
     }
 
     #[test]
