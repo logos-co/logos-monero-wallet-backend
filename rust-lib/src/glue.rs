@@ -96,17 +96,20 @@ pub trait MoneroWalletBackendModule: Send + Sync + 'static {
     fn set_local_sends(&self, via: String) -> String;
 
     /// Build a transaction for review. `send_json`: `{ address, amountXmr | amount, priority?, accountIndex? }`.
-    /// `{ ok, requestId }`; poll send_status for the preview. At most one send in flight.
+    /// `{ ok, requestId }`; poll send_status for the preview. At most one send in flight. The
+    /// caller is recorded as the send's `requester`.
     /// `{ ok: false, code: "waiting_for_tor" }` while the wallet has not moved to Tor yet.
     fn prepare_send(&self, send_json: String) -> String;
-    /// `{ ok, requestId, state: preparing|previewed|committing|sent|failed|cancelled, preview?, txids?, error? }`.
+    /// `{ ok, requestId, requester, state: preparing|previewed|committing|sent|failed|cancelled|unknown, preview?, txids?, error? }`.
+    /// `requester` is the module that called prepare_send, as the gate authenticated it.
     fn send_status(&self, request_id: String) -> String;
-    /// `{ ok, sends: [{ requestId, state }] }` — every request not yet acked away; what a headless
+    /// `{ ok, sends: [{ requestId, requester, state }] }` — every request not yet acked away; what a headless
     /// approver polls to find previews awaiting a decision.
     fn list_sends(&self) -> String;
     /// APPROVER. Broadcast a previewed transaction. This governs BROADCAST — the engine already
     /// signed when it built the preview.
     fn confirm_send(&self, request_id: String) -> String;
+    /// The send's requester, or an approver. Anyone else is refused as not authorized.
     fn cancel_send(&self, request_id: String) -> String;
 
     fn format_xmr(&self, atomic: String) -> String;
@@ -825,7 +828,9 @@ impl MoneroWalletBackendModule for MoneroWalletBackendModuleImpl {
         let address = p.get("address").and_then(Value::as_str).unwrap_or("").to_string();
         if address.is_empty() { return err("address is required"); }
         if !self.address_valid(address.clone()) { return err("invalid address for the active network"); }
-        let rid = match self.inner.lock().unwrap().sends.begin(p.clone()) { Ok(r) => r, Err(e) => return err(e) };
+        // may_request admitted only a plainly-named module, so there is always a name to record.
+        let requester = caller().named().unwrap_or_default().to_string();
+        let rid = match self.inner.lock().unwrap().sends.begin(p.clone(), &requester) { Ok(r) => r, Err(e) => return err(e) };
         let params = json!({ "address": address, "amount": amount,
                              "priority": p.get("priority").cloned().unwrap_or(json!(0)),
                              "accountIndex": p.get("accountIndex").cloned().unwrap_or(json!(0)) });
@@ -876,9 +881,13 @@ impl MoneroWalletBackendModule for MoneroWalletBackendModuleImpl {
 
     fn cancel_send(&self, request_id: String) -> String {
         if !self.may_request() { return not_authorized(); }
+        let approvers = self.roles.lock().unwrap().approvers.clone();
+        let who = caller();
         let handle = {
             let mut g = self.inner.lock().unwrap();
             let Some(s) = g.sends.get_mut(&request_id) else { return err("unknown requestId") };
+            // Not another requester's send: ids are sequential, so they are guessable.
+            if !gate::canceller_admits(&s.requester, &approvers, &who) { return not_authorized(); }
             if s.state.terminal() { return err(format!("send already {}", s.state.name())); }
             if s.state == SendState::Committing { return err("cannot cancel a broadcast in progress"); }
             s.state = SendState::Cancelled;

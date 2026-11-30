@@ -49,8 +49,8 @@ jobs:
       - name: The money-safety and role guards must actually be present
         # A suite that silently stops compiling reads as coverage. Assert the load-bearing tests
         # by name: the two that decide whether a transaction can be lost or duplicated, the one
-        # that keeps an unknown outcome from being reported as a failure, and the four that hold
-        # the role gate's shape.
+        # that keeps an unknown outcome from being reported as a failure, the four that hold
+        # the role gate's shape, and the two that keep a send attributed to its requester.
         run: |
           set -euo pipefail
           out=$(cargo test --manifest-path rust-lib/Cargo.toml --no-default-features --locked -- --list)
@@ -64,6 +64,8 @@ jobs:
                    roles_are_sets_and_independent \
                    the_host_anchor_is_refused_everywhere_however_roles_are_set \
                    a_method_the_registry_does_not_name_is_refused_even_for_the_holder \
-                   configure_is_total_and_refuses_unknown_keys; do
+                   configure_is_total_and_refuses_unknown_keys \
+                   a_send_records_who_requested_it \
+                   only_the_requester_or_an_approver_may_cancel_a_send; do
             echo "$out" | grep -q "$t" || { echo "::error::MISSING guard test: $t"; exit 1; }
           done

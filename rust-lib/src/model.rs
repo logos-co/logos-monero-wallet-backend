@@ -212,6 +212,11 @@ impl SendState {
 #[derive(Clone, Debug)]
 pub struct SendRequest {
     pub request_id: String,
+    /// The module that called `prepare_send`, as the gate authenticated it. Only a plainly-named
+    /// module may request a send, so this is never empty. Reported by `send_status` and
+    /// `list_sends`, so an approver can say who prepared what it is asked to broadcast, and
+    /// checked by `cancel_send`: only the requester or an approver may withdraw it.
+    pub requester: String,
     pub state: SendState,
     pub request: Value,
     pub preview: Option<Value>,
@@ -231,14 +236,15 @@ pub struct Sends {
 impl Default for Sends { fn default() -> Self { Self { reqs: BTreeMap::new(), next: 1 } } }
 
 impl Sends {
-    /// Refuses while another request is not terminal.
-    pub fn begin(&mut self, request: Value) -> Result<String, String> {
+    /// Refuses while another request is not terminal. `requester` is the authenticated caller.
+    pub fn begin(&mut self, request: Value, requester: &str) -> Result<String, String> {
+        if requester.is_empty() { return Err("a send needs a named requester".into()); }
         if let Some(open) = self.reqs.values().find(|r| !r.state.terminal()) {
             return Err(format!("a send is already in flight ({}: {})", open.request_id, open.state.name()));
         }
         let id = format!("s{}", self.next); self.next += 1;
         self.reqs.insert(id.clone(), SendRequest {
-            request_id: id.clone(), state: SendState::Preparing, request, preview: None,
+            request_id: id.clone(), requester: requester.to_string(), state: SendState::Preparing, request, preview: None,
             tx_handle: None, txids: None, core_job: None, prepared_at: None,
         });
         Ok(id)
@@ -265,14 +271,14 @@ impl Sends {
     }
 
     pub fn all_json(&self) -> Value {
-        self.reqs.values().map(|r| json!({ "requestId": r.request_id, "state": r.state.name() })).collect()
+        self.reqs.values().map(|r| json!({ "requestId": r.request_id, "requester": r.requester, "state": r.state.name() })).collect()
     }
 
     pub fn status_json(&self, id: &str) -> Value {
         match self.reqs.get(id) {
             None => json!({ "ok": false, "error": "unknown requestId" }),
             Some(r) => json!({
-                "ok": true, "requestId": r.request_id, "state": r.state.name(),
+                "ok": true, "requestId": r.request_id, "requester": r.requester, "state": r.state.name(),
                 "preview": r.preview, "txids": r.txids,
                 "error": match &r.state {
                     SendState::Failed(e) | SendState::Unknown(e) => Some(e.clone()),
@@ -413,10 +419,10 @@ mod tests {
     #[test]
     fn only_one_send_in_flight_at_a_time() {
         let mut s = Sends::default();
-        let a = s.begin(json!({})).unwrap();
-        assert!(s.begin(json!({})).is_err(), "second prepare must be refused while the first is open");
+        let a = s.begin(json!({}), "monero_wallet_ui").unwrap();
+        assert!(s.begin(json!({}), "monero_wallet_ui").is_err(), "second prepare must be refused while the first is open");
         s.get_mut(&a).unwrap().state = SendState::Cancelled;
-        assert!(s.begin(json!({})).is_ok());
+        assert!(s.begin(json!({}), "monero_wallet_ui").is_ok());
     }
 
     #[test]
@@ -424,7 +430,7 @@ mod tests {
         // The distinction is the whole point: "failed" tells the user nothing was sent, which
         // is a claim nobody can make once commit() has been entered and the process is gone.
         let mut s = Sends::default();
-        let rid = s.begin(json!({ "address": "5B", "amount": "1" })).unwrap();
+        let rid = s.begin(json!({ "address": "5B", "amount": "1" }), "monero_wallet_ui").unwrap();
         s.get_mut(&rid).unwrap().state = SendState::Unknown("engine stopped while broadcasting".into());
         let st = s.status_json(&rid);
         assert_eq!(st["state"], "unknown");
@@ -438,12 +444,23 @@ mod tests {
     #[test]
     fn a_stale_preview_expires_instead_of_committing() {
         let mut s = Sends::default();
-        let a = s.begin(json!({})).unwrap();
+        let a = s.begin(json!({}), "monero_wallet_ui").unwrap();
         let r = s.get_mut(&a).unwrap();
         r.state = SendState::Previewed;
         r.prepared_at = Some(Instant::now() - PREVIEW_TTL - Duration::from_secs(1));
         let expired = s.expire(Instant::now());
         assert_eq!(expired, vec![a.clone()]);
         assert_eq!(s.status_json(&a)["state"], "failed");
+    }
+
+    #[test]
+    fn a_send_records_who_requested_it() {
+        let mut s = Sends::default();
+        let rid = s.begin(json!({ "address": "5B", "amount": "1" }), "muster").unwrap();
+        assert_eq!(s.get(&rid).unwrap().requester, "muster");
+        assert_eq!(s.status_json(&rid)["requester"], "muster", "the approver reads who prepared it");
+        assert_eq!(s.all_json()[0]["requester"], "muster", "and so does a headless approver listing sends");
+        s.get_mut(&rid).unwrap().state = SendState::Cancelled;
+        assert!(s.begin(json!({}), "").is_err(), "an unnamed requester is refused");
     }
 }

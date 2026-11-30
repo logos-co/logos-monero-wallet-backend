@@ -18,6 +18,12 @@ so a second build could spend the same outputs — and a preview older than 120 
 The review step governs **broadcast**, not signing: the engine signed when it built the
 preview. Nothing here may describe it as offline signing.
 
+**Who prepared a send.** Any named module may call `prepare_send`; only an approver may
+`confirm_send`. Each send records its `requester`, the module that called `prepare_send` as the
+gate authenticated it, and `send_status` and `list_sends` report it, so an approver can say who
+prepared the transaction it is asked to broadcast. `cancel_send` is the requester's or an
+approver's: request ids are sequential, so any other module is refused as `not authorized`.
+
 **Use Tor for** (`all`, `identifying` or `none`) is the node module's setting, per network;
 `tor_use()` relays the active network's, with `torUseChosen` and `existing`, for the first-run
 screen. `set_tor_use(mode)` sets it for the active network. It is a
