@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 
 use crate::gate;
-use crate::model::{can_change_network, effective_network, format_xmr, is_network, normalize_history, parse_xmr, Registry, SendState, Sends, WalletMeta, NETWORKS};
+use crate::model::{can_change_network, effective_network, forget_refusal, format_xmr, is_network, normalize_history, parse_xmr, Registry, SendState, Sends, WalletMeta, NETWORKS};
 
 pub trait MoneroWalletBackendModule: Send + Sync + 'static {
     /// Name who holds the two roles: `{ approvers?, custodians? }` → `{ ok, approvers, custodians }`.
@@ -51,6 +51,13 @@ pub trait MoneroWalletBackendModule: Send + Sync + 'static {
     fn restore_from_keys(&self, params_json: String) -> String;
     /// `{ ok, jobId }`.
     fn close_wallet(&self) -> String;
+    /// CUSTODIAN. Remove a wallet for good: the engine deletes its files, then its registry entry
+    /// goes (the list is rebuilt from the files, so dropping the entry alone would bring it back).
+    /// Refused while that wallet is open, opening or closing. `{ ok, jobId }`, job kind `forget`,
+    /// already settled when this returns: job_status says done (`result: { name, removed }`) or
+    /// failed with the engine's reason. The money stays on the chain; only the recovery phrase
+    /// (or the keys) reaches it again, so the surface warns first.
+    fn forget_wallet(&self, name: String) -> String;
     fn change_password(&self, old_password: String, new_password: String) -> String;
     /// Pass-through to the engine, which re-checks the password. Never cached here.
     fn reveal_seed(&self, password: String) -> String;
@@ -625,6 +632,45 @@ impl MoneroWalletBackendModule for MoneroWalletBackendModuleImpl {
     fn close_wallet(&self) -> String {
         if !self.may_end_session("close_wallet") { return not_authorized(); }
         self.start_core_job("close_wallet", json!({}), "", None)
+    }
+
+    fn forget_wallet(&self, name: String) -> String {
+        if !self.may_custody("forget_wallet") { return not_authorized(); }
+        let core = modules().monero_wallet_core_module;
+        let st = core.status().map(obj).unwrap_or(Value::Null);
+        {
+            let g = self.inner.lock().unwrap();
+            let in_flight: Vec<(String, String)> = g.jobs.values()
+                .filter(|j| matches!(j.state.as_str(), "queued" | "running"))
+                .map(|j| (j.kind.clone(), j.wallet.clone())).collect();
+            if let Some(e) = forget_refusal(&name, &st, &in_flight) { return err(e); }
+        }
+        // Synchronous in the engine (it only removes files), so the job is settled at once. It is
+        // still a job, so a surface tracks a forget exactly as it tracks the other lifecycle calls.
+        let deleted = core_json(core.delete_wallet(&name)).and_then(unwrap_result);
+        let mut g = self.inner.lock().unwrap();
+        let outcome = match deleted {
+            Ok(v) => Ok(json!({ "name": name, "removed": v.get("removed").cloned().unwrap_or(json!([])) })),
+            // Files already gone (by hand, or a forget that failed after the engine deleted): the
+            // stale entry is all that is left of it, and it goes too.
+            Err(e) if e.starts_with("no such wallet") && g.registry.get(&name).is_some() => Ok(json!({ "name": name, "removed": [] })),
+            Err(e) => Err(e),
+        };
+        if outcome.is_ok() {
+            let _ = g.registry.remove(&name).map_err(|e| eprintln!("monero_wallet_backend: registry persist failed: {e}"));
+        }
+        let jid = format!("b{}", g.next_job); g.next_job += 1;
+        let (state, result, error) = match outcome {
+            Ok(r) => ("done", r, String::new()),
+            Err(e) => ("failed", Value::Null, e),
+        };
+        g.jobs.insert(jid.clone(), TrackedJob {
+            kind: "forget".into(), core: (String::new(), String::new()), state: state.into(),
+            result, error, wallet: name, meta: None, misses: 0,
+        });
+        drop(g);
+        emit_job_finished(&jid, state);
+        ok(json!({ "jobId": jid }))
     }
 
     fn change_password(&self, old_password: String, new_password: String) -> String {

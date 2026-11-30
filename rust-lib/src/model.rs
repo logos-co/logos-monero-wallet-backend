@@ -139,6 +139,31 @@ impl Registry {
 }
 
 /// One row of the core's history, restated for a UI: amounts also as XMR strings.
+/// Job kinds that create, open or close a wallet file. `wallet` on such a tracked job is its name.
+pub const LIFECYCLE_KINDS: &[&str] = &["open_wallet", "create_wallet", "restore_from_seed", "restore_from_keys", "close_wallet"];
+
+/// Why `name` may not be forgotten now, or `None` when it may. `status` is the engine's status
+/// (Null when the engine did not answer, which refuses: fail closed); `in_flight` is the
+/// `(kind, wallet)` of every queued or running tracked job. The engine checks again, atomically,
+/// when it deletes; this answers the common cases with a reason before anything is attempted.
+pub fn forget_refusal(name: &str, status: &Value, in_flight: &[(String, String)]) -> Option<String> {
+    if name.is_empty() || name.contains('/') || name.contains('\\') || name.contains(':') || name.contains("..") {
+        return Some("bad wallet name".into());
+    }
+    let state = status.get("state").and_then(Value::as_str).unwrap_or("");
+    if state.is_empty() || state == "unavailable" { return Some("the wallet engine did not answer".into()); }
+    let open = status.get("wallet").and_then(Value::as_str).unwrap_or("");
+    if state != "no_wallet" && open == name { return Some("close the wallet first".into()); }
+    for (kind, wallet) in in_flight {
+        if !LIFECYCLE_KINDS.contains(&kind.as_str()) { continue; }
+        // A close names no wallet: it is the open one's, caught above while the engine reports it.
+        if wallet == name || (kind == "close_wallet" && open == name) {
+            return Some(format!("the wallet is busy: {kind} is in progress"));
+        }
+    }
+    None
+}
+
 pub fn normalize_history(rows: &Value) -> Value {
     let Some(arr) = rows.as_array() else { return json!([]) };
     let mut out: Vec<Value> = arr.iter().map(|r| {
@@ -451,6 +476,30 @@ mod tests {
         let expired = s.expire(Instant::now());
         assert_eq!(expired, vec![a.clone()]);
         assert_eq!(s.status_json(&a)["state"], "failed");
+    }
+
+    #[test]
+    fn a_wallet_is_forgotten_only_when_nothing_holds_it() {
+        let none: Vec<(String, String)> = vec![];
+        let idle = json!({ "state": "no_wallet", "wallet": "" });
+        assert_eq!(forget_refusal("w", &idle, &none), None, "closed and idle: it may go");
+        for state in ["opening", "syncing", "ready", "closing"] {
+            let st = json!({ "state": state, "wallet": "w" });
+            assert_eq!(forget_refusal("w", &st, &none).as_deref(), Some("close the wallet first"), "{state}");
+            assert_eq!(forget_refusal("other", &st, &none), None, "another wallet open does not hold this one ({state})");
+        }
+        // Opening reports no name until it has opened: the job is what holds it.
+        let opening = vec![("open_wallet".to_string(), "w".to_string())];
+        assert!(forget_refusal("w", &idle, &opening).unwrap().contains("open_wallet is in progress"));
+        let creating = vec![("create_wallet".to_string(), "w".to_string())];
+        assert!(forget_refusal("w", &idle, &creating).is_some());
+        // A send's request id rides in `wallet` too; it is not a wallet name.
+        let send = vec![("create_transaction".to_string(), "w".to_string())];
+        assert_eq!(forget_refusal("w", &idle, &send), None);
+        assert_eq!(forget_refusal("w", &Value::Null, &none).as_deref(), Some("the wallet engine did not answer"), "fail closed");
+        for bad in ["", "../w", "a/b", "a\\b", "C:w"] {
+            assert_eq!(forget_refusal(bad, &idle, &none).as_deref(), Some("bad wallet name"), "{bad:?}");
+        }
     }
 
     #[test]
