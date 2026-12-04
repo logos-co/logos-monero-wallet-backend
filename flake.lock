@@ -383,11 +383,11 @@
         "rust-overlay": "rust-overlay"
       },
       "locked": {
-        "lastModified": 1793110312,
-        "narHash": "sha256-xTGhoNHr4o8OuHTxfB+6A7bDE33Qc6aL3rZGEJ9QL84=",
+        "lastModified": 1795544936,
+        "narHash": "sha256-zK3WzqtUDQD28JaGKVwm5hM7qjeUklGj2SI7VYZomRw=",
         "owner": "logos-co",
         "repo": "logos-module-builder",
-        "rev": "a99b32a4e22692c9f24ce43fa3834fa840b11967",
+        "rev": "c1572d8fab858151e2547c752a856dc96215c290",
         "type": "github"
       },
       "original": {
@@ -1395,11 +1395,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1793105191,
-        "narHash": "sha256-qsVFo9+FVu/VUBtWikUkgOfsXmw1DOzA/1vDkABQ3eA=",
+        "lastModified": 1795537770,
+        "narHash": "sha256-DBpNucma2++hZy0EDaLvu5ISkk/tpwQnbhkIBTjy3qc=",
         "owner": "logos-co",
         "repo": "logos-view-module",
-        "rev": "09b8cf673033c10f49c5a7236a9201dc918e52e5",
+        "rev": "d71c09b6c9f2a484f0d6810251444e304712715c",
         "type": "github"
       },
       "original": {
@@ -1444,11 +1444,11 @@
         "tor_module": "tor_module"
       },
       "locked": {
-        "lastModified": 1794239555,
-        "narHash": "sha256-qB7yMuHzcwVTidF6t+7msbWy07rKG/U3jbrya/RXxh4=",
+        "lastModified": 1796657377,
+        "narHash": "sha256-qxRdTxEDdEQGrjZsWZHrUWrIl0Y4B2I9f/EHJINSkGU=",
         "owner": "logos-co",
         "repo": "logos-monero-node-module",
-        "rev": "ad7bd74eaa20c4cf3bada5260c64327e83a7a1dc",
+        "rev": "87e9c4fa4bbe69da6b812ee4bfdee2bf14397430",
         "type": "github"
       },
       "original": {
@@ -1468,11 +1468,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1796067072,
-        "narHash": "sha256-BJ9/b7nPsGDHe8jggzaIKWGAR+ngMyEvwL1wzqxMZmI=",
+        "lastModified": 1796069888,
+        "narHash": "sha256-O67m7me8z3aMZCJPByp42SioePzuh+Jx0pXG7dU9ybo=",
         "owner": "logos-co",
         "repo": "logos-monero-wallet-core-module",
-        "rev": "7afc51accbd633477ff477fbf6bbd0299e6515c8",
+        "rev": "b23632c79c40070df4516ca94f1c28e4f12b4d98",
         "type": "github"
       },
       "original": {

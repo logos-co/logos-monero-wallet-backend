@@ -5,16 +5,22 @@
 
 use serde::Deserialize;
 
-/// Default custodian — the surface that takes the wallet password and shows a seed.
+/// Default custodian — the surface that takes the wallet password and shows a seed: the wallet
+/// app's backend, which runs as a core module under this name. The app's view reaches the
+/// wallet only through it.
 ///
 /// The same surface as the approver, and deliberately so: Monero's password is a
 /// once-per-session UNLOCK for one wallet file, not a per-signature credential, so there is no
 /// second GUI for it to be split away from. The roles stay separate VALUES because they are
 /// sets: an operator enrolling a headless module can grant one without the other, which is the
 /// whole point of `configure`.
-pub const DEFAULT_CUSTODIAN: &str = "monero_wallet_ui";
-/// Default approver — the surface that reviews a built transaction and broadcasts it.
-pub const DEFAULT_APPROVER: &str = "monero_wallet_ui";
+pub const DEFAULT_CUSTODIAN: &str = "monero_wallet_ui_backend";
+/// Default approver — the surface that reviews a built transaction and broadcasts it: the same
+/// backend.
+pub const DEFAULT_APPROVER: &str = "monero_wallet_ui_backend";
+/// The app's view, which held both roles before its backend became a core module. A saved
+/// roles.json from then still names it, and is read as naming the backend.
+pub const FORMER_APP: &str = "monero_wallet_ui";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Caller {
@@ -47,7 +53,7 @@ impl Default for Roles {
     }
 }
 
-/// One role's holders, as a bare name or a list — `"custodians": "monero_wallet_ui"` is the common case.
+/// One role's holders, as a bare name or a list — `"custodians": "monero_wallet_ui_backend"` is the common case.
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum RoleWire { One(String), Many(Vec<String>) }
@@ -84,6 +90,31 @@ impl Roles {
         self.approvers = wire.approvers.into_holders();
         self.custodians = wire.custodians.into_holders();
         Ok(())
+    }
+
+    /// A saved roles.json, read at load, and whether it named the app's view. The view in it is
+    /// its backend now: the view calls nothing here, and `configure` is a custodian call, so a
+    /// device upgraded from then would be locked out.
+    pub fn read_saved(&mut self, saved: &str) -> Result<bool, String> {
+        self.configure(saved)?;
+        let mut renamed = false;
+        for holders in [&mut self.approvers, &mut self.custodians] {
+            let mut out: Vec<String> = Vec::with_capacity(holders.len());
+            for n in holders.drain(..) {
+                let n = if n == FORMER_APP { renamed = true; DEFAULT_CUSTODIAN.to_string() } else { n };
+                if !out.contains(&n) { out.push(n); }
+            }
+            *holders = out;
+        }
+        Ok(renamed)
+    }
+
+    /// What to log when the file at `path` named the app's view.
+    pub fn former_app_note(path: &str) -> String {
+        format!(
+            "{path} names {FORMER_APP}, the app's view; it is read as {DEFAULT_CUSTODIAN}. \
+             Edit the file to name {DEFAULT_CUSTODIAN} to make this permanent."
+        )
     }
 }
 
@@ -150,17 +181,30 @@ mod tests {
     #[test]
     fn defaults_admit_the_gui_and_nobody_else() {
         let r = Roles::default();
-        assert!(custodian_admits("open_wallet", &r.custodians, &m("monero_wallet_ui")));
-        assert!(approver_admits("confirm_send", &r.approvers, &m("monero_wallet_ui")));
+        assert!(custodian_admits("open_wallet", &r.custodians, &m("monero_wallet_ui_backend")));
+        assert!(approver_admits("confirm_send", &r.approvers, &m("monero_wallet_ui_backend")));
         // One GUI holds both by default; every other module holds neither until `configure`
         // says so — including the headless relay, which an operator must enrol on purpose.
         assert!(!custodian_admits("open_wallet", &r.custodians, &m("monero_wallet_cli")));
         assert!(!approver_admits("confirm_send", &r.approvers, &m("monero_wallet_cli")));
         assert!(!custodian_admits("open_wallet", &r.custodians, &m("some_other_module")));
-        assert!(custodian_admits("set_tor_use", &r.custodians, &m("monero_wallet_ui")));
+        assert!(custodian_admits("set_tor_use", &r.custodians, &m("monero_wallet_ui_backend")));
         assert!(!custodian_admits("set_tor_use", &r.custodians, &m("monero_wallet_cli")));
-        assert!(custodian_admits("set_local_sends", &r.custodians, &m("monero_wallet_ui")));
+        assert!(custodian_admits("set_local_sends", &r.custodians, &m("monero_wallet_ui_backend")));
         assert!(!custodian_admits("set_local_sends", &r.custodians, &m("monero_wallet_cli")));
+    }
+
+    // The app's backend, not its view: the view reaches the wallet only through it.
+    #[test]
+    fn the_app_backend_not_its_view() {
+        let r = Roles::default();
+        assert!(custodian_admits("open_wallet", &r.custodians, &m("monero_wallet_ui_backend")));
+        assert!(approver_admits("confirm_send", &r.approvers, &m("monero_wallet_ui_backend")));
+        for who in [m("monero_wallet_ui"), m("monero_wallet_ui_backend_x"), m("monero_wallet_ui_backends")] {
+            assert!(!custodian_admits("open_wallet", &r.custodians, &who), "{who:?}");
+            assert!(!approver_admits("confirm_send", &r.approvers, &who), "{who:?}");
+            assert!(!session_admits("close_wallet", &r, &who), "{who:?}");
+        }
     }
 
     #[test]
@@ -180,21 +224,21 @@ mod tests {
     fn only_the_requester_or_an_approver_may_cancel_a_send() {
         let mut r = Roles::default();
         assert!(canceller_admits("muster", &r.approvers, &m("muster")), "the requester withdraws its own");
-        assert!(canceller_admits("muster", &r.approvers, &m("monero_wallet_ui")), "the approver declines what it was asked to broadcast");
+        assert!(canceller_admits("muster", &r.approvers, &m("monero_wallet_ui_backend")), "the approver declines what it was asked to broadcast");
         assert!(!canceller_admits("muster", &r.approvers, &m("some_other_module")), "another requester may not withdraw it");
         assert!(!canceller_admits("muster", &r.approvers, &Caller::Derived { parent: "muster".into(), leaf: "x".into() }),
                 "a derived caller is not the module it derives from");
         assert!(!canceller_admits("", &r.approvers, &m("some_other_module")), "an unrecorded requester matches nobody");
         r.configure(r#"{"approvers":[]}"#).unwrap();
-        assert!(!canceller_admits("muster", &r.approvers, &m("monero_wallet_ui")), "an approver only while it holds the role");
+        assert!(!canceller_admits("muster", &r.approvers, &m("monero_wallet_ui_backend")), "an approver only while it holds the role");
     }
 
     #[test]
     fn a_method_the_registry_does_not_name_is_refused_even_for_the_holder() {
         let r = Roles::default();
-        assert!(!custodian_admits("balances", &r.custodians, &m("monero_wallet_ui")));
-        assert!(!custodian_admits("open_walet", &r.custodians, &m("monero_wallet_ui")), "a typo fails closed");
-        assert!(!approver_admits("prepare_send", &r.approvers, &m("monero_wallet_ui")), "prepare is a request, not an approval");
+        assert!(!custodian_admits("balances", &r.custodians, &m("monero_wallet_ui_backend")));
+        assert!(!custodian_admits("open_walet", &r.custodians, &m("monero_wallet_ui_backend")), "a typo fails closed");
+        assert!(!approver_admits("prepare_send", &r.approvers, &m("monero_wallet_ui_backend")), "prepare is a request, not an approval");
     }
 
     #[test]
@@ -220,13 +264,13 @@ mod tests {
         assert!(r.configure(r#"[]"#).is_err());
         r.configure(r#"{}"#).unwrap();
         assert!(r.approvers.is_empty() && r.custodians.is_empty(), "an empty document is 'nobody', by design");
-        assert!(!custodian_admits("open_wallet", &r.custodians, &m("monero_wallet_ui")));
+        assert!(!custodian_admits("open_wallet", &r.custodians, &m("monero_wallet_ui_backend")));
     }
 
     #[test]
     fn either_role_may_close_the_session() {
         let mut r = Roles::default();
-        assert!(session_admits("close_wallet", &r, &m("monero_wallet_ui")));
+        assert!(session_admits("close_wallet", &r, &m("monero_wallet_ui_backend")));
         // Both defaults name one GUI, so "either role" is only expressible via configure — cover
         // BOTH branches explicitly or the || in session_admits goes untested.
         r.configure(r#"{"custodians":"monero_wallet_cli"}"#).unwrap();
@@ -238,6 +282,27 @@ mod tests {
         assert!(!session_admits("close_wallet", &r, &m("some_other_module")));
         assert!(requester_admits(&m("some_other_module")), "but any named module may ask for a send to be built");
         assert!(!requester_admits(&Caller::Derived { parent: "a".into(), leaf: "b".into() }));
+    }
+
+    // A roles.json saved before the backend became a core module names the view, which can call
+    // nothing here any more: read at load, it names the backend, so an upgraded device isn't locked
+    // out, and the load says so.
+    #[test]
+    fn a_saved_file_naming_the_view_names_its_backend() {
+        let mut r = Roles::default();
+        assert!(r.read_saved(r#"{"approvers":["monero_wallet_ui"],"custodians":["monero_wallet_ui","monero_wallet_cli"]}"#).unwrap());
+        assert_eq!(r.approvers, holders(&["monero_wallet_ui_backend"]));
+        assert_eq!(r.custodians, holders(&["monero_wallet_ui_backend", "monero_wallet_cli"]));
+        assert!(custodian_admits("open_wallet", &r.custodians, &m("monero_wallet_ui_backend")));
+        assert!(!custodian_admits("open_wallet", &r.custodians, &m("monero_wallet_ui")));
+        assert!(r.read_saved(r#"{"custodians":["monero_wallet_ui","monero_wallet_ui_backend"]}"#).unwrap());
+        assert_eq!(r.custodians, holders(&["monero_wallet_ui_backend"]));
+        assert!(r.read_saved("{").is_err(), "an unreadable file is refused, as configure refuses it");
+
+        // Nothing to say for a file naming the backend.
+        assert!(!r.read_saved(r#"{"approvers":["monero_wallet_ui_backend"],"custodians":["monero_wallet_cli"]}"#).unwrap());
+        let note = Roles::former_app_note("/data/roles.json");
+        assert!(note.contains("/data/roles.json") && note.contains("monero_wallet_ui_backend"), "{note}");
     }
 
     #[test]
