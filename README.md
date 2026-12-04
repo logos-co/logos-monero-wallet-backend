@@ -18,6 +18,13 @@ so a second build could spend the same outputs — and a preview older than 120 
 The review step governs **broadcast**, not signing: the engine signed when it built the
 preview. Nothing here may describe it as offline signing.
 
+**Who holds the roles.** The custodian (opening, creating and restoring a wallet, its secrets,
+the network and node settings) and the approver (`confirm_send`) both default to the wallet app's
+backend, the core module `monero_wallet_ui_backend`; the app's view, `monero_wallet_ui`, is refused
+like any other caller. A `roles.json` in the instance directory, or `configure`, names others.
+Upgrading: a `roles.json` saved when the view held the roles names `monero_wallet_ui`; it is read as
+`monero_wallet_ui_backend` in its place, so the app keeps its roles.
+
 **Forgetting a wallet.** `forget_wallet(name)` is a custodian call that removes a wallet for good:
 the engine deletes its files (`deleteWallet`), then its registry entry goes. The list is rebuilt
 from the files on disk, so dropping the entry alone would bring the wallet back. It is refused

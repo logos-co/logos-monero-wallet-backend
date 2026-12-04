@@ -21,9 +21,9 @@ use crate::model::{can_change_network, effective_network, forget_refusal, format
 pub trait MoneroWalletBackendModule: Send + Sync + 'static {
     /// Name who holds the two roles: `{ approvers?, custodians? }` → `{ ok, approvers, custodians }`.
     /// TOTAL — a role the document does not name is held by nobody — and in force at once, on a
-    /// module serving the defaults (`monero_wallet_ui` holds both roles: Monero's password is a
-    /// once-per-session unlock, so the surface that spends is the surface that unlocks) since
-    /// it loaded. A malformed document is refused and the roles in force stay.
+    /// module serving the defaults (`monero_wallet_ui_backend`, the wallet app's backend, holds both
+    /// roles: Monero's password is a once-per-session unlock, so the surface that spends is the
+    /// surface that unlocks) since it loaded. A malformed document is refused and the roles in force stay.
     ///
     /// UNGATED, deliberately and for now — the same standing gap keystore_module documents: any
     /// caller can name itself custodian. Protecting it is deferred, not refuted.
@@ -506,7 +506,7 @@ impl MoneroWalletBackendModule for MoneroWalletBackendModuleImpl {
         let rp = base.join("roles.json");
         if rp.exists() {
             let mut r = self.roles.lock().unwrap();
-            match std::fs::read_to_string(&rp).map_err(|e| e.to_string()).and_then(|t| r.configure(&t)) {
+            match std::fs::read_to_string(&rp).map_err(|e| e.to_string()).and_then(|t| r.read_saved(&t)) {
                 Ok(()) => {}
                 Err(e) => { eprintln!("monero_wallet_backend: roles.json unreadable ({e}); both roles emptied"); let _ = r.configure("{}"); }
             }
